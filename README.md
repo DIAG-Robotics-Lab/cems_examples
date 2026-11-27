@@ -5,8 +5,8 @@ controlled electric motors and second-order systems, following the CEMS course
 notes. Every script has its **parameters at the top of the file**, so you can
 change a value, run the script again and immediately see how the response changes.
 Most scripts show their result as an **animation**: the curves are drawn
-progressively over time. `sampling.py` can do both: static figures ready
-to be saved and used in documents, or an animation.
+progressively over time. `sampling.py`, `discretization.py` and `windup.py` can do both:
+static figures ready to be saved and used in documents, or an animation.
 
 New scripts will be added to this folder over time.
 
@@ -125,7 +125,9 @@ pkg/
 ├── motor_p_pi.py            ← motor speed control, P vs PI (Chapter 2)
 ├── second_order_system.py   ← second-order step/ramp response (Chapter 3)
 ├── feedforward.py           ← feedback vs feedforward (Chapter 5)
-└── sampling.py              ← sampling, aliasing and quantization (Chapter 6.1)
+├── sampling.py              ← sampling, aliasing and quantization (Chapter 6.1)
+├── discretization.py        ← forward, backward and Tustin discretization (Chapter 6.3)
+└── windup.py                ← integrator windup and anti-windup (Chapter 7)
 ```
 
 Then open a terminal and move into the folder, for example:
@@ -443,6 +445,111 @@ Things to try:
   Each extra bit halves Δ and adds about 6 dB.
 - **Saturation**: `full_scale = 0.8` (smaller than the signal) makes the
   converter clip, and the error grows beyond ±Δ/2.
+
+### `discretization.py` – discretization methods (Chapter 6.3)
+
+A controller designed in s must be turned into a difference equation to run
+on a microcontroller. This script discretizes a second-order system
+
+```
+              ωn²
+G(s) = ─────────────────────
+        s² + 2ξωn s + ωn²
+```
+
+with the three substitutions of the notes and, optionally, with the zero-order hold
+(ZOH), whose poles are the exact ones, z = e^{sT}:
+
+| Method | Substitution | Pole mapping | Approximation of e^{sT} |
+|--------|--------------|--------------|-------------------------|
+| Forward | s = (z − 1)/T | z = 1 + sT | first-order Taylor |
+| Backward | s = (z − 1)/(T z) | z = 1/(1 − sT) | 1/(Taylor of e^{−sT}) |
+| Tustin | s = (2/T)(z − 1)/(z + 1) | z = (1 + sT/2)/(1 − sT/2) | e^{sT/2}/e^{−sT/2} |
+
+It produces four figures (or one animated window, where T grows from
+`T_min` to `T_max`):
+
+- **Poles** (`poles`): the s-plane with the continuous poles, and one z-plane per
+  method. The shaded area is where the method maps the whole stable s
+  half-plane (as in Fig. 6.3), the crosses are the discrete poles and the
+  circles the exact ones e^{sT}. In the s-plane, the dashed red circle is the
+  region that forward Euler keeps stable, and the dotted blue circle is the
+  region that backward Euler makes unstable.
+- **Step response** (`step`): continuous vs discretized.
+- **Integrator** (`integrator`): the three update rules (6.16), (6.21) and the
+  trapezoidal rule applied to a sine, compared with the exact integral.
+- **Frequency response** (`frequency`): magnitude up to the Nyquist frequency
+  π/T. Tustin is exact at low frequency but **compresses** the frequency
+  axis (frequency warping): the resonance moves from ωn to (2/T)·atan(ωn T/2).
+
+| Parameter | Meaning |
+|-----------|---------|
+| `wn`, `xi` | Natural pulse and damping of the continuous system |
+| `T` | Sampling time [s] (static figures) |
+| `methods` | Any of `'forward'`, `'backward'`, `'tustin'`, `'zoh'` |
+| `show_exact` | Mark the exact poles e^{sT} in every z-plane |
+| `t_end` | Simulation time [s] |
+| `f_u` | Frequency of the sine used in the integrator test [Hz] |
+| `animate`, `T_min`, `T_max`, `n_frames`, `interval` | Animation: T range, frames, ms between frames |
+| `save_figs`, `save_dir`, `save_format` | As in `sampling.py`; files are named `discretization_<plot>_T<T>.<format>` |
+
+Things to try:
+
+- **Forward Euler can destabilize a stable system**: with the default values
+  (ωn = 6, ξ = 0.3) it is stable only for T < 2ξ/ωn = 0.1 s (printed in the
+  terminal). Compare `T = 0.05` with `T = 0.15`.
+- **Lightly damped systems are the worst case**: lower `xi` to 0.05 and forward
+  Euler needs T < 0.017 s.
+- **Backward Euler is "too stable"**: its poles move towards the centre of the
+  unit circle, so the discrete system is more damped than the real one (less
+  overshoot in the step response).
+- **Tustin preserves stability exactly**, but compare its resonance peak with
+  the continuous one when T is large: that is frequency warping.
+- Add `'zoh'` to `methods`: it is the reference, because its poles are exact.
+
+### `windup.py` – windup and anti-windup (Chapter 7)
+
+A PI speed controller drives a motor whose torque is limited to ±`tau_max`
+by the actuator (saturation, eq. 7.1). The script compares, for a step
+reference, the same cases as Fig. 7.3:
+
+- **No saturation**: the ideal linear response.
+- **Saturation (windup)**: the motor can only accelerate at τ_max/J, while the
+  integral term keeps charging. When the speed reaches the reference the
+  integral is still large, so the torque stays saturated and the speed
+  overshoots a lot.
+- **Anti-windup** (Fig. 7.2), one case per gain in `k_aw_list`: the difference
+  τ − sat(τ) is multiplied by `k_aw` and subtracted from the error before the
+  integrator, so the integral stops charging while the actuator is saturated.
+
+There are three plots: speed, integral term and torque (requested τ dashed,
+applied sat(τ) solid). The terminal prints the overshoot and the 2% settling
+time of each case. With `animate = True` (default) they are drawn as an
+animation in one window, with `animate = False` as three separate figures.
+`save_figs = True` saves them or, in
+animation mode, a GIF (`windup_<plot>_taumax<τ_max>.<format>`).
+
+| Parameter | Meaning |
+|-----------|---------|
+| `J`, `B` | Motor inertia and friction (the notes use `B = 0`) |
+| `kp`, `ki` | PI gains |
+| `tau_max` | Torque limit of the actuator [N m] |
+| `k_aw_list` | Anti-windup gains, one simulation each, e.g. `[0.2, 2.0]` |
+| `selection` | List of cases to show: any of `'no_saturation'`, `'saturation'`, `'anti_windup'` |
+| `w_ref`, `t_step`, `t_end` | Step amplitude, step time, simulation time |
+| `animate`, `n_frames`, `interval` | Animation on/off, frames, ms between frames |
+| `save_figs`, `save_dir`, `save_format` | As in `sampling.py` |
+
+Things to try:
+
+- **Windup grows with the reference**: increase `w_ref` (or lower `tau_max`).
+  The saturated phase gets longer, the integral charges more and the overshoot grows.
+- **No windup for small steps**: if `kp·w_ref < tau_max` the actuator never
+  saturates and all cases coincide.
+- **Anti-windup gain**: compare `k_aw = 0.2` and `k_aw = 2`, e.g. with
+  `selection = ['saturation', 'anti_windup']`. A larger gain keeps
+  the integral close to the value that just saturates the actuator, so the
+  overshoot almost disappears.
 
 ---
 
